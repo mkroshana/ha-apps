@@ -352,6 +352,13 @@ The original setup of this app is by [Dale Higgs][dale3h] and the
 
 Maintained as an APC Modbus USB fork by [Roshana Perera][mkroshana].
 
+## AI Disclaimer
+
+This fork's packaging, `Dockerfile` modifications, CI workflow, and documentation
+were created with AI assistance, reviewed and tested on real hardware (`APC
+Smart-UPS 750` over USB on Home Assistant OS), and are provided as-is under the
+MIT License.
+
 ## License
 
 MIT License

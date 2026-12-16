@@ -8,3 +8,7 @@ See [DOCS.md](DOCS.md) for prerequisites, configuration examples, and options do
 
 - Upstream app: [hassio-addons/app-nut](https://github.com/hassio-addons/app-nut) by Dale Higgs (MIT License).
 - USB Modbus support: [networkupstools/libmodbus (`rtu_usb`)](https://github.com/networkupstools/libmodbus/tree/rtu_usb) (LGPL-2.1-or-later) and [networkupstools/nut](https://github.com/networkupstools/nut) (GPL-2.0-or-later).
+
+## AI Disclaimer
+
+This app's packaging, `Dockerfile` modifications, CI workflow, and documentation were created with AI assistance, reviewed and tested on real hardware (`APC Smart-UPS 750` over USB on Home Assistant OS), and are provided as-is under the MIT License.

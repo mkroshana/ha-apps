@@ -1,4 +1,4 @@
-# mkroshana Home Assistant Apps
+# Home Assistant Apps
 
 Custom Home Assistant Apps (Add-ons) repository with pre-built `amd64` and `aarch64` images hosted on GitHub Container Registry (`ghcr.io`).
 
@@ -27,3 +27,7 @@ This fork compiles NUT against the `networkupstools/libmodbus` `rtu_usb` branch 
 - Based on [hassio-addons/app-nut](https://github.com/hassio-addons/app-nut) (MIT License, Copyright © 2018-2026 Dale Higgs).
 - Bundles [networkupstools/libmodbus (`rtu_usb`)](https://github.com/networkupstools/libmodbus/tree/rtu_usb) (LGPL-2.1-or-later) and [networkupstools/nut](https://github.com/networkupstools/nut) (GPL-2.0-or-later).
 - See [LICENSE](LICENSE) for full details.
+
+## AI Disclaimer
+
+This repository's packaging, `Dockerfile` modifications, GitHub Actions workflow, and documentation were created with AI assistance, reviewed and tested on real hardware (`APC Smart-UPS 750` over USB on Home Assistant OS), and are provided as-is under the [MIT License](LICENSE).

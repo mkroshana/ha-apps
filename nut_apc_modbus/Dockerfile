@@ -125,7 +125,7 @@ LABEL \
     maintainer="Roshana Perera <@mkroshana>" \
     org.opencontainers.image.title="${BUILD_NAME}" \
     org.opencontainers.image.description="${BUILD_DESCRIPTION}" \
-    org.opencontainers.image.vendor="mkroshana Home Assistant Apps" \
+    org.opencontainers.image.vendor="Home Assistant Apps" \
     org.opencontainers.image.authors="Dale Higgs <dale3h@addons.community>, Roshana Perera (@mkroshana)" \
     org.opencontainers.image.licenses="MIT" \
     org.opencontainers.image.url="https://github.com/${BUILD_REPOSITORY}" \
