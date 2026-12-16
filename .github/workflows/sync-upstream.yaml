@@ -18,7 +18,7 @@ jobs:
       changed: ${{ steps.sync.outputs.changed }}
     steps:
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Check upstream releases and apply updates
         id: sync
