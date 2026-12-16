@@ -1,0 +1,275 @@
+name: Sync Upstream NUT & libmodbus
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  packages: read
+
+jobs:
+  sync:
+    name: Check & prepare upstream PR
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.sync.outputs.changed }}
+      branch: chore/sync-upstream
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Check upstream releases and apply updates
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import io
+          import json
+          import os
+          import pathlib
+          import re
+          import shutil
+          import subprocess
+          import tarfile
+          import urllib.request
+
+          gh_out = os.environ["GITHUB_OUTPUT"]
+
+          def write_out(**kwargs):
+              with open(gh_out, "a", encoding="utf-8") as f:
+                  for k, v in kwargs.items():
+                      f.write(f"{k}={v}\n")
+
+          # 1. Fetch latest upstream app-nut release tag
+          req = urllib.request.Request(
+              "https://api.github.com/repos/hassio-addons/app-nut/releases/latest",
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "User-Agent": "ha-apps-sync-bot",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              latest_tag = json.loads(resp.read().decode("utf-8"))["tag_name"].strip()
+
+          # 2. Fetch latest libmodbus rtu_usb commit SHA
+          ls_out = subprocess.check_output(
+              ["git", "ls-remote", "https://github.com/networkupstools/libmodbus.git", "refs/heads/rtu_usb"],
+              text=True,
+          ).strip()
+          assert ls_out, "Failed to resolve libmodbus rtu_usb ref"
+          latest_libmodbus_sha = ls_out.split()[0]
+
+          # 3. Read current state
+          upstream_ver_path = pathlib.Path("nut_apc_modbus/.upstream-version")
+          cur_tag = upstream_ver_path.read_text(encoding="utf-8").strip()
+
+          dockerfile_path = pathlib.Path("nut_apc_modbus/Dockerfile")
+          dockerfile_text = dockerfile_path.read_text(encoding="utf-8")
+          m_lib = re.search(r"^ARG LIBMODBUS_REF=([0-9a-f]+)$", dockerfile_text, re.M)
+          assert m_lib, "ARG LIBMODBUS_REF not found in Dockerfile"
+          cur_libmodbus_sha = m_lib.group(1)
+
+          print(f"Current: app-nut={cur_tag}, libmodbus={cur_libmodbus_sha}")
+          print(f"Latest:  app-nut={latest_tag}, libmodbus={latest_libmodbus_sha}")
+
+          tag_changed = latest_tag != cur_tag
+          lib_changed = latest_libmodbus_sha != cur_libmodbus_sha
+
+          if not tag_changed and not lib_changed:
+              print("Already up to date.")
+              write_out(changed="false")
+              raise SystemExit(0)
+
+          # 4. Sync upstream app-nut assets if tag changed
+          nut_version = None
+          if tag_changed:
+              tar_url = f"https://github.com/hassio-addons/app-nut/archive/refs/tags/{latest_tag}.tar.gz"
+              print(f"Downloading {tar_url}")
+              with urllib.request.urlopen(tar_url, timeout=60) as resp:
+                  tar_bytes = resp.read()
+
+              app_dir = pathlib.Path("nut_apc_modbus")
+              with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
+                  members = tf.getmembers()
+                  nut_prefix = None
+                  for m in members:
+                      if m.name.endswith("/nut/config.yaml"):
+                          nut_prefix = m.name[: -len("config.yaml")]
+                          break
+                  assert nut_prefix, "Could not locate nut/ directory inside upstream tarball"
+
+                  # Replace rootfs/ and patches/ cleanly
+                  for sub in ("rootfs", "patches"):
+                      target_sub = app_dir / sub
+                      if target_sub.exists():
+                          shutil.rmtree(target_sub)
+                      target_sub.mkdir(parents=True, exist_ok=True)
+
+                  sync_files = {"build.yaml", "icon.png", "logo.png"}
+                  for m in members:
+                      if not m.name.startswith(nut_prefix):
+                          continue
+                      rel = m.name[len(nut_prefix) :]
+                      if rel == "Dockerfile" and m.isfile():
+                          up_df = tf.extractfile(m).read().decode("utf-8")
+                          m_from = re.search(r"^ARG BUILD_FROM=(.+)$", up_df, re.M)
+                          m_nut = re.search(r"^ARG NUT_VERSION=(.+)$", up_df, re.M)
+                          if m_from:
+                              dockerfile_text = re.sub(
+                                  r"^ARG BUILD_FROM=.+$",
+                                  f"ARG BUILD_FROM={m_from.group(1).strip()}",
+                                  dockerfile_text,
+                                  count=1,
+                                  flags=re.M,
+                              )
+                          if m_nut:
+                              nut_version = m_nut.group(1).strip()
+                              dockerfile_text = re.sub(
+                                  r"^ARG NUT_VERSION=.+$",
+                                  f"ARG NUT_VERSION={nut_version}",
+                                  dockerfile_text,
+                                  count=1,
+                                  flags=re.M,
+                              )
+                          continue
+
+                      if not (rel.startswith("rootfs/") or rel.startswith("patches/") or rel in sync_files):
+                          continue
+
+                      target = app_dir / rel
+                      if m.isdir():
+                          target.mkdir(parents=True, exist_ok=True)
+                      elif m.isfile():
+                          target.parent.mkdir(parents=True, exist_ok=True)
+                          data = tf.extractfile(m).read()
+                          if not rel.endswith(".png"):
+                              data = data.replace(b"\r\n", b"\n")
+                          target.write_bytes(data)
+                          if m.mode & 0o111:
+                              os.chmod(target, 0o755)
+                          else:
+                              os.chmod(target, 0o644)
+
+              upstream_ver_path.write_text(f"{latest_tag}\n", encoding="utf-8", newline="\n")
+
+          if not nut_version:
+              m_nut = re.search(r"^ARG NUT_VERSION=(.+)$", dockerfile_text, re.M)
+              nut_version = m_nut.group(1).strip() if m_nut else "unknown"
+
+          if lib_changed:
+              dockerfile_text = re.sub(
+                  r"^ARG LIBMODBUS_REF=.+$",
+                  f"ARG LIBMODBUS_REF={latest_libmodbus_sha}",
+                  dockerfile_text,
+                  count=1,
+                  flags=re.M,
+              )
+
+          dockerfile_path.write_text(dockerfile_text, encoding="utf-8", newline="\n")
+
+          # 5. Bump version in config.yaml
+          cfg_path = pathlib.Path("nut_apc_modbus/config.yaml")
+          cfg_text = cfg_path.read_text(encoding="utf-8")
+          m_ver = re.search(r'^version:\s*"([^"]+)"$', cfg_text, re.M)
+          assert m_ver, "Could not parse version in config.yaml"
+          cur_ver = m_ver.group(1)
+
+          if tag_changed:
+              new_version = f"{latest_tag.lstrip('v')}-modbus-usb.1"
+          else:
+              m_num = re.match(r"^(.+-modbus-usb)\.(\d+)$", cur_ver)
+              assert m_num, f"Unexpected version format: {cur_ver}"
+              new_version = f"{m_num.group(1)}.{int(m_num.group(2)) + 1}"
+
+          cfg_text = re.sub(
+              r'^version:\s*"[^"]+"$',
+              f'version: "{new_version}"',
+              cfg_text,
+              count=1,
+              flags=re.M,
+          )
+          cfg_path.write_text(cfg_text, encoding="utf-8", newline="\n")
+
+          # 6. Prepend CHANGELOG.md entry
+          chg_path = pathlib.Path("nut_apc_modbus/CHANGELOG.md")
+          chg_text = chg_path.read_text(encoding="utf-8")
+          today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+          bullets = []
+          if tag_changed:
+              bullets.append(
+                  f"- Synced upstream [hassio-addons/app-nut {latest_tag}](https://github.com/hassio-addons/app-nut/releases/tag/{latest_tag}) (NUT `{nut_version}`)."
+              )
+          if lib_changed:
+              bullets.append(
+                  f"- Updated `networkupstools/libmodbus` (`rtu_usb`) to `{latest_libmodbus_sha[:12]}`."
+              )
+          entry = f"## {new_version} ({today})\n\n" + "\n".join(bullets) + "\n\n"
+          header = "# Changelog\n\n"
+          assert chg_text.startswith(header), "Unexpected CHANGELOG.md header"
+          chg_path.write_text(header + entry + chg_text[len(header) :], encoding="utf-8", newline="\n")
+
+          write_out(
+              changed="true",
+              new_version=new_version,
+              latest_tag=latest_tag,
+              latest_libmodbus_sha=latest_libmodbus_sha,
+              nut_version=nut_version,
+          )
+          PY
+
+      - name: Create or update upstream sync PR
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEW_VERSION: ${{ steps.sync.outputs.new_version }}
+          LATEST_TAG: ${{ steps.sync.outputs.latest_tag }}
+          LIBMODBUS_SHA: ${{ steps.sync.outputs.latest_libmodbus_sha }}
+          NUT_VERSION: ${{ steps.sync.outputs.nut_version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B chore/sync-upstream
+          git add -A
+          git commit -m "chore(nut_apc_modbus): sync upstream ${NEW_VERSION}"
+          git push --force origin chore/sync-upstream
+
+          PR_TITLE="chore(nut_apc_modbus): update to ${NEW_VERSION}"
+          python3 - <<'PY' > /tmp/pr_body.md
+          import os
+          body = f"""\
+          Automated upstream sync for **Network UPS Tools (APC Modbus USB)**:
+
+          - **Upstream `hassio-addons/app-nut`:** `{os.environ['LATEST_TAG']}`
+          - **NUT version:** `{os.environ['NUT_VERSION']}`
+          - **`networkupstools/libmodbus` (`rtu_usb`):** `{os.environ['LIBMODBUS_SHA']}`
+
+          Merging this PR triggers the GHCR multi-arch (`amd64` + `aarch64`) image build and publish workflow.
+          """
+          import textwrap
+          print(textwrap.dedent(body).strip())
+          PY
+
+          OPEN_PR=$(gh pr list --base main --head chore/sync-upstream --state open --json number --jq '.[0].number // empty')
+          if [ -z "$OPEN_PR" ]; then
+            gh pr create --base main --head chore/sync-upstream --title "$PR_TITLE" --body-file /tmp/pr_body.md
+          else
+            gh pr edit "$OPEN_PR" --title "$PR_TITLE" --body-file /tmp/pr_body.md
+          fi
+
+  verify-build:
+    name: Verify multi-arch build on PR branch
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/build-nut-apc-modbus.yaml
+    with:
+      ref: chore/sync-upstream
+      push: false
